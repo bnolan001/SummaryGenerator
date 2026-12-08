@@ -49,3 +49,12 @@ a {
 a:hover {
   color: var(--bs-link-hover-color);
 }
+
+.collapse-chevron {
+  display: inline-block;
+  transition: transform 0.2s ease-in-out;
+}
+
+[aria-expanded="true"] .collapse-chevron {
+  transform: rotate(180deg);
+}

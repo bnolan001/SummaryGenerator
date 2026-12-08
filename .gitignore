@@ -432,4 +432,5 @@ FodyWeavers.xsd
 *.gguf
 SummaryGenerator/Output/*
 SummaryGenerator/Uploads/*
+SummaryGenerator/App_Data/*
 

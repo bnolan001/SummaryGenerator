@@ -1,12 +1,16 @@
 using System.Collections.Concurrent;
 using Microsoft.Extensions.Options;
 using SummaryGenerator.Models;
+using SummaryGenerator.Repositories.Documents;
 using SummaryGenerator.Repositories.HuggingFace;
 
 namespace SummaryGenerator.Services
 {
     public class QueueProcessor : BackgroundService, IProcessingQueue
     {
+        /// <summary>Character size used only to split stored text into display/record chunks; summarization always uses the full text.</summary>
+        private const int StoredChunkCharSize = 4000;
+
         private readonly ConcurrentQueue<Guid> _queue = new();
         private readonly ConcurrentDictionary<Guid, ProcessingTask> _tasks = new();
         private readonly SemaphoreSlim _signal = new(0);
@@ -14,6 +18,8 @@ namespace SummaryGenerator.Services
         private readonly ILlamaSharpSummarizer _summarizer;
         private readonly IMarkdownOutputWriter _markdownWriter;
         private readonly IHuggingFaceRepository _huggingFaceRepository;
+        private readonly IDocumentRepository _documentRepository;
+        private readonly IDocumentChangeNotifier _documentChangeNotifier;
         private readonly IWebHostEnvironment _environment;
         private readonly IAudioGenerator _audioGenerator;
         private readonly StorageOptions _storageOptions;
@@ -25,6 +31,8 @@ namespace SummaryGenerator.Services
             ILlamaSharpSummarizer summarizer,
             IMarkdownOutputWriter markdownWriter,
             IHuggingFaceRepository huggingFaceRepository,
+            IDocumentRepository documentRepository,
+            IDocumentChangeNotifier documentChangeNotifier,
             IWebHostEnvironment environment,
             IAudioGenerator audioGenerator,
             IOptions<StorageOptions> storageOptions,
@@ -35,6 +43,8 @@ namespace SummaryGenerator.Services
             _summarizer = summarizer;
             _markdownWriter = markdownWriter;
             _huggingFaceRepository = huggingFaceRepository;
+            _documentRepository = documentRepository;
+            _documentChangeNotifier = documentChangeNotifier;
             _environment = environment;
             _audioGenerator = audioGenerator;
             _storageOptions = storageOptions.Value;
@@ -88,6 +98,43 @@ namespace SummaryGenerator.Services
             _queue.Enqueue(task.Id);
             _signal.Release();
             _logger.LogInformation("Queued processing task {TaskId} for {FilePath}.", task.Id, task.SourcePdfPath);
+
+            return task;
+        }
+
+        public ProcessingTask EnqueueFromDocument(Guid documentId, ModelDetails model, PromptProfile promptProfile)
+        {
+            if (model is null)
+            {
+                throw new ArgumentNullException(nameof(model));
+            }
+            if (promptProfile is null)
+            {
+                throw new ArgumentNullException(nameof(promptProfile));
+            }
+            if (string.IsNullOrWhiteSpace(promptProfile.Prompt))
+            {
+                throw new ArgumentException("Prompt profile prompt is required.", nameof(promptProfile));
+            }
+
+            if (_tasks.Count(task => task.Value.Status is ProcessingTaskStatus.Queued or ProcessingTaskStatus.DownloadingModel or ProcessingTaskStatus.ExtractingText or ProcessingTaskStatus.Summarizing or ProcessingTaskStatus.WritingOutput or ProcessingTaskStatus.GeneratingAudio) >= _queueOptions.MaxQueuedTasks)
+            {
+                throw new InvalidOperationException($"Queue limit reached ({_queueOptions.MaxQueuedTasks}).");
+            }
+
+            var task = new ProcessingTask
+            {
+                SourceDocumentId = documentId,
+                Model = model,
+                PromptProfileId = promptProfile.Id,
+                PromptProfileName = promptProfile.Name,
+                SystemPrompt = promptProfile.Prompt
+            };
+
+            _tasks[task.Id] = task;
+            _queue.Enqueue(task.Id);
+            _signal.Release();
+            _logger.LogInformation("Queued processing task {TaskId} for saved document {DocumentId}.", task.Id, documentId);
 
             return task;
         }
@@ -204,15 +251,54 @@ namespace SummaryGenerator.Services
                     }
 
                     task.Status = ProcessingTaskStatus.ExtractingText;
-                    var pdfText = await _pdfTextExtractor.ExtractTextAsync(task.SourcePdfPath!, cancellationToken);
-                    if (string.IsNullOrWhiteSpace(pdfText))
+                    string documentText;
+                    string outputBaseName;
+
+                    if (task.SourceDocumentId is null)
                     {
-                        throw new InvalidDataException("No extractable text was found in the PDF.");
+                        // Fresh PDF upload: extract text, then persist a new Document record so a summary
+                        // can be regenerated later without re-uploading or re-extracting the PDF.
+                        var pdfText = await _pdfTextExtractor.ExtractTextAsync(task.SourcePdfPath!, cancellationToken);
+                        if (string.IsNullOrWhiteSpace(pdfText))
+                        {
+                            throw new InvalidDataException("No extractable text was found in the PDF.");
+                        }
+
+                        var pdfBytes = await File.ReadAllBytesAsync(task.SourcePdfPath!, cancellationToken);
+                        var fileName = UploadFileNameHelper.RemoveUploadPrefix(Path.GetFileName(task.SourcePdfPath!));
+                        var chunkTexts = DocumentChunker.SplitIntoChunks(pdfText, StoredChunkCharSize);
+                        var savedDocument = await _documentRepository.SaveDocumentAsync(fileName, pdfBytes, pdfText, chunkTexts, cancellationToken);
+                        task.SourceDocumentId = savedDocument.Id;
+
+                        // Push the new document to connected clients immediately (before summarization runs),
+                        // so the saved-document dropdown updates without waiting on a page refresh or poll.
+                        _documentChangeNotifier.NotifyDocumentAdded(new DocumentListItem
+                        {
+                            Id = savedDocument.Id,
+                            FileName = savedDocument.FileName,
+                            UploadedAtUtc = savedDocument.UploadedAtUtc
+                        });
+
+                        documentText = pdfText;
+                        outputBaseName = fileName;
+                    }
+                    else
+                    {
+                        // Regenerating from a previously saved document: reuse its stored extracted text
+                        // and skip PDF extraction entirely.
+                        var savedDocument = await _documentRepository.GetDocumentAsync(task.SourceDocumentId.Value, cancellationToken);
+                        if (savedDocument is null)
+                        {
+                            throw new InvalidOperationException("Saved document was not found.");
+                        }
+
+                        documentText = savedDocument.ExtractedText;
+                        outputBaseName = savedDocument.FileName;
                     }
 
                     task.Status = ProcessingTaskStatus.Summarizing;
                     var markdown = await _summarizer.SummarizeAsync(
-                        pdfText,
+                        documentText,
                         modelPath,
                         task.Model,
                         task.SystemPrompt!,
@@ -224,15 +310,24 @@ namespace SummaryGenerator.Services
 
                     task.Status = ProcessingTaskStatus.WritingOutput;
                     var outputPath = await _markdownWriter.WriteAsync(
-                        task.SourcePdfPath!,
+                        outputBaseName,
                         task.Model.Name,
                         markdown,
+                        cancellationToken);
+
+                    await _documentRepository.SaveSummaryAsync(
+                        task.SourceDocumentId.Value,
+                        task.Model.Name,
+                        task.PromptProfileId,
+                        task.PromptProfileName,
+                        markdown,
+                        outputPath,
                         cancellationToken);
 
                     task.Result = new SummaryResult
                     {
                         TaskId = task.Id,
-                        SourcePdfPath = task.SourcePdfPath,
+                        SourcePdfPath = task.SourcePdfPath ?? outputBaseName,
                         OutputMarkdownPath = outputPath,
                         ModelName = task.Model.Name,
                         CompletedAtUtc = DateTimeOffset.UtcNow

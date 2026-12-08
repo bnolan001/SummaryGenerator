@@ -1,9 +1,11 @@
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.RazorPages;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using SummaryGenerator.Models;
 using SummaryGenerator.Pages;
+using SummaryGenerator.Repositories.Documents;
 using SummaryGenerator.Repositories.HuggingFace;
 using SummaryGenerator.Services;
 using SummaryGenerator.Tests.Support;
@@ -42,6 +44,131 @@ namespace SummaryGenerator.Tests.Integration
         }
 
         [Fact]
+        public async Task OnPostRegenerateFromDocumentAsync_ValidSelection_QueuesTaskAndRedirects()
+        {
+            var tempRoot = CreateTempDirectory();
+            try
+            {
+                var queue = new InMemoryQueue();
+                var promptStore = new InMemoryPromptStore();
+                var documentRepository = new InMemoryDocumentRepository();
+                var savedDocument = await documentRepository.SaveDocumentAsync(
+                    "saved-lesson.pdf",
+                    [1, 2, 3],
+                    "Previously extracted text.",
+                    []);
+                var pageModel = CreatePageModel(tempRoot, queue, promptStore, documentRepository);
+
+                pageModel.SelectedDocumentId = savedDocument.Id.ToString();
+                pageModel.SelectedModelName = "Llama 3.3 (8B)";
+                pageModel.SelectedPromptProfileId = "pme-mid-senior";
+
+                var result = await pageModel.OnPostRegenerateFromDocumentAsync(CancellationToken.None);
+
+                Assert.IsType<RedirectToPageResult>(result);
+                Assert.Single(queue.Tasks);
+                var task = queue.Tasks.Values.Single();
+                Assert.Equal(savedDocument.Id, task.SourceDocumentId);
+                Assert.Equal("Llama 3.3 (8B)", task.Model.Name);
+                Assert.Equal("PME Student (Mid-Senior)", task.PromptProfileName);
+            }
+            finally
+            {
+                Directory.Delete(tempRoot, true);
+            }
+        }
+
+        [Fact]
+        public async Task OnPostRegenerateFromDocumentAsync_MissingDocumentSelection_ReturnsPageWithModelStateError()
+        {
+            var tempRoot = CreateTempDirectory();
+            try
+            {
+                var queue = new InMemoryQueue();
+                var promptStore = new InMemoryPromptStore();
+                var pageModel = CreatePageModel(tempRoot, queue, promptStore);
+
+                pageModel.SelectedDocumentId = null;
+                pageModel.SelectedModelName = "Llama 3.3 (8B)";
+                pageModel.SelectedPromptProfileId = "pme-mid-senior";
+
+                var result = await pageModel.OnPostRegenerateFromDocumentAsync(CancellationToken.None);
+
+                Assert.IsType<PageResult>(result);
+                Assert.False(pageModel.ModelState.IsValid);
+                Assert.True(pageModel.ModelState.ContainsKey(nameof(IndexModel.SelectedDocumentId)));
+                Assert.Empty(queue.Tasks);
+            }
+            finally
+            {
+                Directory.Delete(tempRoot, true);
+            }
+        }
+
+        [Fact]
+        public async Task OnGetDocumentsAsync_ReturnsAllSavedDocumentsAsJson()
+        {
+            var tempRoot = CreateTempDirectory();
+            try
+            {
+                var queue = new InMemoryQueue();
+                var promptStore = new InMemoryPromptStore();
+                var documentRepository = new InMemoryDocumentRepository();
+                var savedDocument = await documentRepository.SaveDocumentAsync(
+                    "newly-saved.pdf",
+                    [1, 2, 3],
+                    "Extracted text.",
+                    []);
+                var pageModel = CreatePageModel(tempRoot, queue, promptStore, documentRepository);
+
+                var result = await pageModel.OnGetDocumentsAsync(CancellationToken.None);
+
+                var json = Assert.IsType<JsonResult>(result);
+                var rows = Assert.IsAssignableFrom<IEnumerable<object>>(json.Value).ToList();
+                Assert.Single(rows);
+
+                var row = rows[0];
+                var id = row.GetType().GetProperty("Id")!.GetValue(row);
+                var text = row.GetType().GetProperty("Text")!.GetValue(row);
+                Assert.Equal(savedDocument.Id.ToString(), id);
+                Assert.Contains("newly-saved.pdf", (string)text!);
+            }
+            finally
+            {
+                Directory.Delete(tempRoot, true);
+            }
+        }
+
+        [Fact]
+        public async Task OnGetDocumentsAsync_WithGuidPrefixedFileName_StripsGuidFromDisplayText()
+        {
+            var tempRoot = CreateTempDirectory();
+            try
+            {
+                var queue = new InMemoryQueue();
+                var promptStore = new InMemoryPromptStore();
+                var documentRepository = new InMemoryDocumentRepository();
+                await documentRepository.SaveDocumentAsync(
+                    "3f2b9c7a1d4e4f6a8b9c0d1e2f3a4b5c-newly-saved.pdf",
+                    [1, 2, 3],
+                    "Extracted text.",
+                    []);
+                var pageModel = CreatePageModel(tempRoot, queue, promptStore, documentRepository);
+
+                var result = await pageModel.OnGetDocumentsAsync(CancellationToken.None);
+
+                var json = Assert.IsType<JsonResult>(result);
+                var rows = Assert.IsAssignableFrom<IEnumerable<object>>(json.Value).ToList();
+                var text = (string)rows[0].GetType().GetProperty("Text")!.GetValue(rows[0])!;
+                Assert.Equal("newly-saved.pdf", text);
+            }
+            finally
+            {
+                Directory.Delete(tempRoot, true);
+            }
+        }
+
+        [Fact]
         public void OnGetStatus_ReturnsQueuedTaskStatusPayload()
         {
             var tempRoot = CreateTempDirectory();
@@ -57,7 +184,7 @@ namespace SummaryGenerator.Tests.Integration
 
                 var queuedTask = new ProcessingTask
                 {
-                    SourcePdfPath = "C:\\docs\\doc.pdf",
+                    SourcePdfPath = "C:\\docs\\3f2b9c7a1d4e4f6a8b9c0d1e2f3a4b5c-doc.pdf",
                     Model = new ModelDetails { Name = "Llama 3.3 (8B)", Repository = "repo", FileName = "model.gguf" },
                     PromptProfileId = "pme-mid-senior",
                     PromptProfileName = "PME Student (Mid-Senior)",
@@ -86,9 +213,11 @@ namespace SummaryGenerator.Tests.Integration
                 var status = row.GetType().GetProperty("Status")!.GetValue(row);
                 var modelName = row.GetType().GetProperty("ModelName")!.GetValue(row);
                 var hasOutput = row.GetType().GetProperty("HasOutput")!.GetValue(row);
+                var sourceFileName = row.GetType().GetProperty("SourceFileName")!.GetValue(row);
                 Assert.Equal("Completed", status);
                 Assert.Equal("Llama 3.3 (8B)", modelName);
                 Assert.Equal(true, hasOutput);
+                Assert.Equal("doc.pdf", sourceFileName);
             }
             finally
             {
@@ -143,7 +272,7 @@ namespace SummaryGenerator.Tests.Integration
         }
 
         [Fact]
-        public void OnGet_MarksModelFitWithoutChangingSelection()
+        public async Task OnGet_MarksModelFitWithoutChangingSelection()
         {
             var tempRoot = CreateTempDirectory();
             try
@@ -151,7 +280,7 @@ namespace SummaryGenerator.Tests.Integration
                 // 8 GB * 40% = 3.2 GB: Phi-4 Mini (2.3 GB) fits, Llama (4.6 GB) is too large.
                 var pageModel = CreatePageModel(tempRoot, new InMemoryQueue(), new InMemoryPromptStore());
 
-                pageModel.OnGet();
+                await pageModel.OnGetAsync(CancellationToken.None);
 
                 Assert.Equal("Llama 3.3 (8B)", pageModel.SelectedModelName);
                 Assert.Equal("Phi-4 Mini (3.8B)", pageModel.ModelChoices.Single(c => c.Value == "Phi-4 Mini (3.8B)").Text);
@@ -166,7 +295,11 @@ namespace SummaryGenerator.Tests.Integration
             }
         }
 
-        private static IndexModel CreatePageModel(string contentRoot, InMemoryQueue queue, InMemoryPromptStore promptStore)
+        private static IndexModel CreatePageModel(
+            string contentRoot,
+            InMemoryQueue queue,
+            InMemoryPromptStore promptStore,
+            InMemoryDocumentRepository? documentRepository = null)
         {
             var modelsOptions = Options.Create(new ModelsOptions
             {
@@ -214,6 +347,8 @@ namespace SummaryGenerator.Tests.Integration
                 queue,
                 promptStore,
                 new NoopHuggingFaceRepository(),
+                documentRepository ?? new InMemoryDocumentRepository(),
+                new DocumentChangeNotifier(),
                 new NoopAudioGenerator(),
                 new FixedHardwareProfileService(totalMemoryBytes: 8L * 1024 * 1024 * 1024),
                 Options.Create(new SummarizationOptions { IntegratedGpuMaxModelPercentOfRam = 40 }),
@@ -262,6 +397,75 @@ namespace SummaryGenerator.Tests.Integration
                 File.WriteAllText(outputPath, string.Empty);
 
                 return Task.FromResult(outputPath);
+            }
+        }
+
+        private sealed class InMemoryDocumentRepository : IDocumentRepository
+        {
+            private readonly List<Document> _documents = [];
+            private readonly List<Summary> _summaries = [];
+
+            public Task<Document> SaveDocumentAsync(
+                string fileName,
+                byte[] pdfBytes,
+                string extractedText,
+                IReadOnlyList<string> chunkTexts,
+                CancellationToken cancellationToken = default)
+            {
+                var document = new Document
+                {
+                    FileName = fileName,
+                    PdfBytes = pdfBytes,
+                    ExtractedText = extractedText
+                };
+                _documents.Add(document);
+                return Task.FromResult(document);
+            }
+
+            public Task<IReadOnlyList<DocumentListItem>> GetAllDocumentsAsync(CancellationToken cancellationToken = default)
+            {
+                IReadOnlyList<DocumentListItem> items = _documents
+                    .Select(document => new DocumentListItem
+                    {
+                        Id = document.Id,
+                        FileName = document.FileName,
+                        UploadedAtUtc = document.UploadedAtUtc
+                    })
+                    .ToList();
+                return Task.FromResult(items);
+            }
+
+            public Task<Document?> GetDocumentAsync(Guid documentId, CancellationToken cancellationToken = default)
+            {
+                return Task.FromResult(_documents.FirstOrDefault(document => document.Id == documentId));
+            }
+
+            public Task<Summary> SaveSummaryAsync(
+                Guid documentId,
+                string modelName,
+                string? promptProfileId,
+                string? promptProfileName,
+                string markdownContent,
+                string? outputMarkdownPath,
+                CancellationToken cancellationToken = default)
+            {
+                var summary = new Summary
+                {
+                    DocumentId = documentId,
+                    ModelName = modelName,
+                    PromptProfileId = promptProfileId,
+                    PromptProfileName = promptProfileName,
+                    MarkdownContent = markdownContent,
+                    OutputMarkdownPath = outputMarkdownPath
+                };
+                _summaries.Add(summary);
+                return Task.FromResult(summary);
+            }
+
+            public Task<IReadOnlyList<Summary>> GetSummariesForDocumentAsync(Guid documentId, CancellationToken cancellationToken = default)
+            {
+                IReadOnlyList<Summary> items = _summaries.Where(summary => summary.DocumentId == documentId).ToList();
+                return Task.FromResult(items);
             }
         }
 
@@ -338,6 +542,21 @@ namespace SummaryGenerator.Tests.Integration
                 {
                     // Link to the originating summary task id could be set in a real implementation.
                     SelectedVoice = selectedVoice
+                };
+                Tasks[task.Id] = task;
+                return task;
+            }
+
+            // Implemented to satisfy IProcessingQueue
+            public ProcessingTask EnqueueFromDocument(Guid documentId, ModelDetails model, PromptProfile promptProfile)
+            {
+                var task = new ProcessingTask
+                {
+                    SourceDocumentId = documentId,
+                    Model = model,
+                    PromptProfileId = promptProfile.Id,
+                    PromptProfileName = promptProfile.Name,
+                    SystemPrompt = promptProfile.Prompt
                 };
                 Tasks[task.Id] = task;
                 return task;

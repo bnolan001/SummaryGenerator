@@ -3,8 +3,10 @@ using Microsoft.AspNetCore.Mvc.RazorPages;
 using Microsoft.AspNetCore.Mvc.Rendering;
 using Microsoft.Extensions.Options;
 using SummaryGenerator.Models;
+using SummaryGenerator.Repositories.Documents;
 using SummaryGenerator.Repositories.HuggingFace;
 using SummaryGenerator.Services;
+using System.Text.Json;
 
 namespace SummaryGenerator.Pages
 {
@@ -17,6 +19,8 @@ namespace SummaryGenerator.Pages
         private readonly IProcessingQueue _processingQueue;
         private readonly IPromptProfileStore _promptProfileStore;
         private readonly IHuggingFaceRepository _huggingFaceRepository;
+        private readonly IDocumentRepository _documentRepository;
+        private readonly IDocumentChangeNotifier _documentChangeNotifier;
         private readonly IAudioGenerator _audioGenerator;
         private readonly IHardwareProfileService _hardwareProfileService;
         private readonly SummarizationOptions _summarizationOptions;
@@ -30,6 +34,8 @@ namespace SummaryGenerator.Pages
             IProcessingQueue processingQueue,
             IPromptProfileStore promptProfileStore,
             IHuggingFaceRepository huggingFaceRepository,
+            IDocumentRepository documentRepository,
+            IDocumentChangeNotifier documentChangeNotifier,
             IAudioGenerator audioGenerator,
             IHardwareProfileService hardwareProfileService,
             IOptions<SummarizationOptions> summarizationOptions,
@@ -42,6 +48,8 @@ namespace SummaryGenerator.Pages
             _processingQueue = processingQueue;
             _promptProfileStore = promptProfileStore;
             _huggingFaceRepository = huggingFaceRepository;
+            _documentRepository = documentRepository;
+            _documentChangeNotifier = documentChangeNotifier;
             _audioGenerator = audioGenerator;
             _hardwareProfileService = hardwareProfileService;
             _summarizationOptions = summarizationOptions.Value;
@@ -66,11 +74,16 @@ namespace SummaryGenerator.Pages
         [BindProperty]
         public IFormFile? UploadedMd { get; set; }
 
+        [BindProperty]
+        public string? SelectedDocumentId { get; set; }
+
         public List<SelectListItem> ModelChoices { get; private set; } = [];
 
         public List<SelectListItem> PromptChoices { get; private set; } = [];
 
         public List<SelectListItem> VoiceChoices { get; private set; } = [];
+
+        public List<SelectListItem> DocumentChoices { get; private set; } = [];
 
         [BindProperty]
         public string? SelectedVoice { get; set; }
@@ -87,14 +100,14 @@ namespace SummaryGenerator.Pages
         [TempData]
         public string? ErrorMessage { get; set; }
 
-        public void OnGet()
+        public async Task OnGetAsync(CancellationToken cancellationToken)
         {
-            LoadPageData();
+            await LoadPageDataAsync(cancellationToken);
         }
 
         public async Task<IActionResult> OnPostEnqueueAsync(CancellationToken cancellationToken)
         {
-            LoadPageData();
+            await LoadPageDataAsync(cancellationToken);
             var model = ResolveModel(SelectedModelName);
             PromptProfile? selectedPromptProfile = null;
 
@@ -195,7 +208,7 @@ namespace SummaryGenerator.Pages
 
         public async Task<IActionResult> OnPostDownloadModelAsync(string? modelName, CancellationToken cancellationToken)
         {
-            LoadPageData();
+            await LoadPageDataAsync(cancellationToken);
             var resolvedModelName = string.IsNullOrWhiteSpace(modelName) ? SelectedModelName : modelName;
             var model = ResolveModel(resolvedModelName);
             if (model is null)
@@ -243,9 +256,50 @@ namespace SummaryGenerator.Pages
             return RedirectToPage();
         }
 
+        public async Task<IActionResult> OnPostRegenerateFromDocumentAsync(CancellationToken cancellationToken)
+        {
+            await LoadPageDataAsync(cancellationToken);
+            var model = ResolveModel(SelectedModelName);
+            var selectedPromptProfile = _promptProfileStore.GetById(SelectedPromptProfileId);
+
+            if (!Guid.TryParse(SelectedDocumentId, out var documentId))
+            {
+                ModelState.AddModelError(nameof(SelectedDocumentId), "Select a saved document.");
+            }
+
+            if (model is null)
+            {
+                ModelState.AddModelError(nameof(SelectedModelName), "Select a valid model.");
+            }
+
+            if (selectedPromptProfile is null)
+            {
+                ModelState.AddModelError(nameof(SelectedPromptProfileId), "Select a valid summary persona or prompt.");
+            }
+
+            if (!ModelState.IsValid || model is null || selectedPromptProfile is null)
+            {
+                return Page();
+            }
+
+            try
+            {
+                var task = _processingQueue.EnqueueFromDocument(documentId, model, selectedPromptProfile);
+                StatusMessage = $"Queued a new summary for saved document with task ID {task.Id} using prompt '{selectedPromptProfile.Name}'.";
+                _logger.LogInformation("Queued regenerate task {TaskId} for document {DocumentId}.", task.Id, documentId);
+                return RedirectToPage();
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Failed to queue regenerate task for document {DocumentId}.", documentId);
+                ErrorMessage = $"Failed to queue summary generation: {ex.Message}";
+                return RedirectToPage();
+            }
+        }
+
         public async Task<IActionResult> OnPostEnqueueAudioAsync(CancellationToken cancellationToken)
         {
-            LoadPageData();
+            await LoadPageDataAsync(cancellationToken);
 
             if (UploadedMd is null || UploadedMd.Length == 0)
             {
@@ -309,6 +363,63 @@ namespace SummaryGenerator.Pages
             return File(stream, "audio/wav", fileName);
         }
 
+        public async Task<IActionResult> OnGetDocumentsAsync(CancellationToken cancellationToken)
+        {
+            var documents = await _documentRepository.GetAllDocumentsAsync(cancellationToken);
+            var payload = documents.Select(document => new
+            {
+                Id = document.Id.ToString(),
+                Text = UploadFileNameHelper.RemoveUploadPrefix(document.FileName)
+            });
+
+            return new JsonResult(payload);
+        }
+
+        /// <summary>
+        /// Server-Sent Events stream that pushes a newly saved document to connected clients the
+        /// instant it is persisted (i.e. immediately after extraction/database storage), so the
+        /// saved-document dropdown can update without waiting on a page refresh or a timed poll.
+        /// </summary>
+        public async Task<IActionResult> OnGetDocumentEventsAsync(CancellationToken cancellationToken)
+        {
+            Response.Headers.ContentType = "text/event-stream";
+            Response.Headers.CacheControl = "no-cache";
+            Response.Headers["X-Accel-Buffering"] = "no";
+
+            var reader = _documentChangeNotifier.Subscribe();
+            try
+            {
+                // Flush immediately so the client's EventSource connection opens without delay.
+                await Response.WriteAsync(": connected\n\n", cancellationToken);
+                await Response.Body.FlushAsync(cancellationToken);
+
+                while (await reader.WaitToReadAsync(cancellationToken))
+                {
+                    while (reader.TryRead(out var document))
+                    {
+                        var payload = JsonSerializer.Serialize(new
+                        {
+                            id = document.Id.ToString(),
+                            text = UploadFileNameHelper.RemoveUploadPrefix(document.FileName)
+                        });
+
+                        await Response.WriteAsync($"data: {payload}\n\n", cancellationToken);
+                        await Response.Body.FlushAsync(cancellationToken);
+                    }
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                // Client navigated away or disconnected; nothing further to send.
+            }
+            finally
+            {
+                _documentChangeNotifier.Unsubscribe(reader);
+            }
+
+            return new EmptyResult();
+        }
+
         public IActionResult OnGetStatus()
         {
             var statuses = _processingQueue.GetAllTasks()
@@ -317,6 +428,8 @@ namespace SummaryGenerator.Pages
                     task.Id,
                     task.TaskType,
                     SourcePdfPath = task.SourcePdfPath ?? task.SourceMarkdownPath,
+                    SourceFileName = UploadFileNameHelper.RemoveUploadPrefix(
+                        Path.GetFileName(task.SourcePdfPath ?? task.SourceMarkdownPath ?? string.Empty)),
                     ModelName = task.Model?.Name ?? "-",
                     PromptProfileName = task.PromptProfileName ?? "-",
                     Status = task.Status.ToString(),
@@ -364,7 +477,7 @@ namespace SummaryGenerator.Pages
             return _modelsOptions.Choices ?? new List<ModelDetails>();
         }
 
-        private void LoadPageData()
+        private async Task LoadPageDataAsync(CancellationToken cancellationToken)
         {
             var models = GetModels();
             var resolvedDefaultModelName = models.FirstOrDefault(model => model.Default)?.Name
@@ -422,6 +535,23 @@ namespace SummaryGenerator.Pages
                 Selected = string.Equals(voice, SelectedVoice, StringComparison.OrdinalIgnoreCase)
             }).ToList();
 
+            var documents = await _documentRepository.GetAllDocumentsAsync(cancellationToken);
+            var hasValidDocumentSelection = documents.Any(document =>
+                string.Equals(document.Id.ToString(), SelectedDocumentId, StringComparison.OrdinalIgnoreCase));
+            if (!hasValidDocumentSelection)
+            {
+                SelectedDocumentId = documents.FirstOrDefault()?.Id.ToString();
+            }
+
+            DocumentChoices = documents
+                .Select(document => new SelectListItem
+                {
+                    Text = UploadFileNameHelper.RemoveUploadPrefix(document.FileName),
+                    Value = document.Id.ToString(),
+                    Selected = string.Equals(document.Id.ToString(), SelectedDocumentId, StringComparison.OrdinalIgnoreCase)
+                })
+                .ToList();
+
             ModelStatuses = models
                 .Select(model =>
                 {
@@ -452,7 +582,8 @@ namespace SummaryGenerator.Pages
                 {
                     Id = task.Id,
                     TaskType = task.TaskType,
-                    SourceFileName = Path.GetFileName(task.SourcePdfPath ?? task.SourceMarkdownPath ?? string.Empty),
+                    SourceFileName = UploadFileNameHelper.RemoveUploadPrefix(
+                        Path.GetFileName(task.SourcePdfPath ?? task.SourceMarkdownPath ?? string.Empty)),
                     ModelName = task.Model?.Name ?? "-",
                     PromptProfileName = task.PromptProfileName ?? "-",
                     Status = task.Status.ToString(),

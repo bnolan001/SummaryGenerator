@@ -1,6 +1,9 @@
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Hosting;
 using Serilog;
+using SummaryGenerator.Data;
 using SummaryGenerator.Models;
+using SummaryGenerator.Repositories.Documents;
 using SummaryGenerator.Repositories.HuggingFace;
 using SummaryGenerator.Services;
 
@@ -29,6 +32,7 @@ try
     builder.Services.Configure<HuggingFaceOptions>(builder.Configuration.GetSection(HuggingFaceOptions.SectionName));
     builder.Services.Configure<SummarizationOptions>(builder.Configuration.GetSection(SummarizationOptions.SectionName));
     builder.Services.Configure<UploadOptions>(builder.Configuration.GetSection(UploadOptions.SectionName));
+    builder.Services.Configure<DatabaseOptions>(builder.Configuration.GetSection(DatabaseOptions.SectionName));
     builder.Services.AddScoped<IProgress, ProgressReporter>();
     builder.Services.AddHttpClient<IHuggingFaceRepository, HuggingFaceRepository>();
     builder.Services.AddSingleton<IHardwareProfileService, HardwareProfileService>();
@@ -37,14 +41,33 @@ try
     builder.Services.AddSingleton<IMarkdownOutputWriter, MarkdownOutputWriter>();
     builder.Services.AddSingleton<IPromptProfileStore, PromptProfileStore>();
     builder.Services.AddSingleton<IAudioGenerator, SystemSpeechAudioGenerator>();
+    builder.Services.AddSingleton<IDocumentChangeNotifier, DocumentChangeNotifier>();
     builder.Services.AddSingleton<IProcessingQueue, QueueProcessor>();
     builder.Services.AddHostedService(provider => (QueueProcessor)provider.GetRequiredService<IProcessingQueue>());
+
+    builder.Services.AddDbContextFactory<SummaryGeneratorDbContext>((serviceProvider, options) =>
+    {
+        var databaseOptions = serviceProvider.GetRequiredService<Microsoft.Extensions.Options.IOptions<DatabaseOptions>>().Value;
+        var environment = serviceProvider.GetRequiredService<IWebHostEnvironment>();
+        var sqlitePath = Path.IsPathRooted(databaseOptions.SqlitePath)
+            ? databaseOptions.SqlitePath
+            : Path.Combine(environment.ContentRootPath, databaseOptions.SqlitePath);
+        Directory.CreateDirectory(Path.GetDirectoryName(sqlitePath)!);
+        options.UseSqlite($"Data Source={sqlitePath}");
+    });
+    builder.Services.AddSingleton<IDocumentRepository, DocumentRepository>();
 
     var app = builder.Build();
 
     // Detect hardware eagerly so the recommended inference parameters are logged at
     // startup, before any summarization task runs.
     app.Services.GetRequiredService<IHardwareProfileService>().GetPlan();
+
+    // Ensure the SQLite database and schema exist before any request or queued task needs it.
+    using (var dbContext = app.Services.GetRequiredService<IDbContextFactory<SummaryGeneratorDbContext>>().CreateDbContext())
+    {
+        dbContext.Database.EnsureCreated();
+    }
 
     // Configure the HTTP request pipeline.
     if (!app.Environment.IsDevelopment())

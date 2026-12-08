@@ -1,0 +1,17 @@
+﻿[
+  {
+    "Id": "ldr-2-discussion-group-a",
+    "Name": "LDR 2 Discussion Group A",
+    "Prompt": "1. Why are cultural inertia, hierarchical processes, and funding limits so hard to overcome during a transformation like Agile Combat Employment?\r\n2. If the Air Force gets distributed airpower right, what opportunities follow for readiness, resilience, and deterrence?\r\n3. As a commander, what concrete steps would you take to embed mission command and continuous learning so your people can operate under distributed control?"
+  },
+  {
+    "Id": "ldr-2-discussion-group-b",
+    "Name": "LDR 2 Discussion Group B",
+    "Prompt": "1. Why is it hard to gain AI\u2019s benefits without eroding the independent judgment, critical thinking, and trust the author ties to the Leadership Requirements Model?\r\n2. What opportunities does human-machine synergy offer, and which matter most for your organization?\r\n3. As a commander, what concrete steps, such as AI literacy, unaided writing, or human-in-the-loop standards, would you take to keep your people\u2019s leadership skills sharp while using AI?"
+  },
+  {
+    "Id": "leadership-2-discussion-2",
+    "Name": "Leadership 2 Discussion 2",
+    "Prompt": "Generate notes from this article that will be useful for an Air Command Staff College course about leadership.  Include in the notes details from the article that will answer these questions as well as what page(s) the information is coming from.\r\n\r\n1. Why do hybrid threats such as cyberattacks, disinformation, and economic pressure make it hard for leaders in rigid military structures to recognize and respond?\r\n2. What does an organization gain when its leaders build adaptability and resilience before a hybrid threat arrives?\r\n3. As a commander, what concrete steps in training, mission command, and new technology would you take to build that resilience in your people?"
+  }
+]

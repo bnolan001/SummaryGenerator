@@ -10,31 +10,39 @@
 
     @if (!string.IsNullOrWhiteSpace(Model.StatusMessage))
     {
-        <div class="alert alert-success" role="alert">@Model.StatusMessage</div>
+        <div class="alert alert-success alert-dismissible fade show" role="alert">
+            @Model.StatusMessage
+            <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
+        </div>
     }
 
     @if (!string.IsNullOrWhiteSpace(Model.ErrorMessage))
     {
-        <div class="alert alert-danger" role="alert">@Model.ErrorMessage</div>
+        <div class="alert alert-danger alert-dismissible fade show" role="alert">
+            @Model.ErrorMessage
+            <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
+        </div>
     }
 
     <div asp-validation-summary="All" class="text-danger mb-3"></div>
 
+    <div class="toast-container position-fixed top-0 end-0 p-3" style="z-index:1080;" id="documentToastContainer" aria-live="polite" aria-atomic="true"></div>
+
     <div class="card mb-4">
         <div class="card-header">Queue a document</div>
         <div class="card-body">
-            <form method="post" enctype="multipart/form-data" asp-page-handler="Enqueue">
+            <form method="post" enctype="multipart/form-data" asp-page-handler="Enqueue" data-busy-text="Queuing...">
                 <div class="mb-3">
-                    <label asp-for="SelectedModelName" class="form-label">Model</label>
-                    <select asp-for="SelectedModelName" asp-items="Model.ModelChoices" class="form-select">
+                    <label asp-for="SelectedModelName" for="EnqueueSelectedModelName" class="form-label">Model</label>
+                    <select asp-for="SelectedModelName" asp-items="Model.ModelChoices" class="form-select" id="EnqueueSelectedModelName">
                         <option value="">Select a model</option>
                     </select>
                     <span asp-validation-for="SelectedModelName" class="text-danger"></span>
                 </div>
 
                 <div class="mb-3">
-                    <label asp-for="SelectedPromptProfileId" class="form-label">Summary persona / prompt</label>
-                    <select asp-for="SelectedPromptProfileId" asp-items="Model.PromptChoices" class="form-select">
+                    <label asp-for="SelectedPromptProfileId" for="EnqueueSelectedPromptProfileId" class="form-label">Summary persona / prompt</label>
+                    <select asp-for="SelectedPromptProfileId" asp-items="Model.PromptChoices" class="form-select" id="EnqueueSelectedPromptProfileId">
                         <option value="">Select a prompt</option>
                     </select>
                     <span asp-validation-for="SelectedPromptProfileId" class="text-danger"></span>
@@ -64,86 +72,167 @@
                 <button type="submit" class="btn btn-primary">Queue PDF</button>
             </form>
         </div>
-        <div>
-            <div class="card-header">Queue Markdown for Audio Generation</div>
+    </div>
+
+    @{
+        var hasSavedDocuments = Model.DocumentChoices.Count > 0;
+    }
+    <div class="card mb-4">
+        <button type="button"
+                class="card-header d-flex justify-content-between align-items-center w-100 border-0 bg-transparent text-start"
+                data-bs-toggle="collapse"
+                data-bs-target="#saved-document-body"
+                aria-expanded="@(hasSavedDocuments ? "true" : "false")"
+                aria-controls="saved-document-body">
+            <span>
+                Generate a new summary from a saved document
+                <small class="text-success ms-2" title="The list below updates instantly when a new document is saved, no refresh needed">&#9679; Live</small>
+            </span>
+            <span class="collapse-chevron">&#9662;</span>
+        </button>
+        <div id="saved-document-body" class="collapse @(hasSavedDocuments ? "show" : "")">
             <div class="card-body">
-            <form method="post" enctype="multipart/form-data" asp-page-handler="EnqueueAudio">
-                <div class="mb-3">
-                    <label asp-for="SelectedVoice" class="form-label">Voice</label>
-                    <select asp-for="SelectedVoice" asp-items="Model.VoiceChoices" class="form-select" id="globalSelectedVoice">
-                    </select>
-                </div>
-                <div class="mb-3">
-                    <label asp-for="UploadedMd" class="form-label">Markdown File</label>
-                    <input asp-for="UploadedMd" class="form-control" type="file" accept=".md,application/md" />
-                    <span asp-validation-for="UploadedMd" class="text-danger"></span>
-                </div>
-                <button type="submit" class="btn btn-primary">Queue Markdown</button>
-            </form>
+                <form method="post" asp-page-handler="RegenerateFromDocument" data-busy-text="Queuing...">
+                    <div class="mb-3">
+                        <label for="documentFilter" class="form-label">Filter saved documents</label>
+                        <input type="text" id="documentFilter" class="form-control" placeholder="Type to filter by file name..." autocomplete="off" />
+                    </div>
+
+                    <div class="mb-3" aria-live="polite">
+                        <label asp-for="SelectedDocumentId" class="form-label">Saved document</label>
+                        <select asp-for="SelectedDocumentId" asp-items="Model.DocumentChoices" class="form-select" id="documentSelect">
+                            <option value="">Select a saved document</option>
+                        </select>
+                        <span asp-validation-for="SelectedDocumentId" class="text-danger"></span>
+                        <div class="form-text" id="documentEmptyMessage" style="@(Model.DocumentChoices.Count == 0 ? "" : "display:none;")">No saved documents yet. Queue a PDF above to save one.</div>
+                    </div>
+
+                    <div class="mb-3">
+                        <label asp-for="SelectedModelName" for="RegenerateSelectedModelName" class="form-label">Model</label>
+                        <select asp-for="SelectedModelName" asp-items="Model.ModelChoices" class="form-select" id="RegenerateSelectedModelName">
+                            <option value="">Select a model</option>
+                        </select>
+                    </div>
+
+                    <div class="mb-3">
+                        <label asp-for="SelectedPromptProfileId" for="RegenerateSelectedPromptProfileId" class="form-label">Summary persona / prompt</label>
+                        <select asp-for="SelectedPromptProfileId" asp-items="Model.PromptChoices" class="form-select" id="RegenerateSelectedPromptProfileId">
+                            <option value="">Select a prompt</option>
+                        </select>
+                    </div>
+
+                    <button type="submit" id="regenerateSubmitButton" class="btn btn-primary" @(Model.DocumentChoices.Count == 0 ? "disabled" : null)>Generate summary</button>
+                </form>
             </div>
         </div>
     </div>
 
     <div class="card mb-4">
-        <div class="card-header">Model download status</div>
-        <div class="card-body p-0">
-            <div class="table-responsive">
-                <table class="table table-striped mb-0">
-                    <thead>
-                        <tr>
-                            <th>Model</th>
-                            <th>Status</th>
-                            <th>Size</th>
-                            <th>Repository</th>
-                            <th>File</th>
-                            <th>Action</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        @foreach (var modelStatus in Model.ModelStatuses)
-                        {
+        <button type="button"
+                class="card-header d-flex justify-content-between align-items-center w-100 border-0 bg-transparent text-start"
+                data-bs-toggle="collapse"
+                data-bs-target="#audio-generation-body"
+                aria-expanded="false"
+                aria-controls="audio-generation-body">
+            <span>Queue Markdown for Audio Generation</span>
+            <span class="collapse-chevron">&#9662;</span>
+        </button>
+        <div id="audio-generation-body" class="collapse">
+            <div class="card-body">
+                <form method="post" enctype="multipart/form-data" asp-page-handler="EnqueueAudio" data-busy-text="Queuing...">
+                    <div class="mb-3">
+                        <label asp-for="SelectedVoice" class="form-label">Voice</label>
+                        <select asp-for="SelectedVoice" asp-items="Model.VoiceChoices" class="form-select" id="globalSelectedVoice">
+                        </select>
+                    </div>
+                    <div class="mb-3">
+                        <label asp-for="UploadedMd" class="form-label">Markdown File</label>
+                        <input asp-for="UploadedMd" class="form-control" type="file" accept=".md,application/md" />
+                        <span asp-validation-for="UploadedMd" class="text-danger"></span>
+                    </div>
+                    <button type="submit" class="btn btn-primary">Queue Markdown</button>
+                </form>
+            </div>
+        </div>
+    </div>
+
+    @{
+        var downloadedModelCount = Model.ModelStatuses.Count(s => s.IsDownloaded);
+        var hasDownloadedModel = downloadedModelCount > 0;
+    }
+    <div class="card mb-4">
+        <button type="button"
+                class="card-header d-flex justify-content-between align-items-center w-100 border-0 bg-transparent text-start"
+                data-bs-toggle="collapse"
+                data-bs-target="#model-download-status-body"
+                aria-expanded="@(hasDownloadedModel ? "false" : "true")"
+                aria-controls="model-download-status-body">
+            <span>
+                Model download status
+                <span class="text-muted small ms-2">(@downloadedModelCount of @Model.ModelStatuses.Count downloaded)</span>
+            </span>
+            <span class="collapse-chevron">&#9662;</span>
+        </button>
+        <div id="model-download-status-body" class="collapse @(hasDownloadedModel ? "" : "show")">
+            <div class="card-body p-0">
+                <div class="table-responsive">
+                    <table class="table table-striped mb-0">
+                        <thead>
                             <tr>
-                                <td>
-                                    @modelStatus.Name
-                                    @if (modelStatus.FitsThisPc == true)
-                                    {
-                                        <span class="badge text-bg-primary ms-1" title="Fits comfortably in this PC's memory">Runs well on this PC</span>
-                                    }
-                                    else if (modelStatus.FitsThisPc == false)
-                                    {
-                                        <span class="badge text-bg-warning ms-1" title="Larger than this PC can run comfortably; expect slower summaries">@Model.TooLargeLabel</span>
-                                    }
-                                </td>
-                                <td>
-                                    @if (modelStatus.IsDownloaded)
-                                    {
-                                        <span class="badge text-bg-success">Downloaded</span>
-                                    }
-                                    else
-                                    {
-                                        <span class="badge text-bg-warning">Not downloaded</span>
-                                    }
-                                </td>
-                                <td>@(modelStatus.SizeBytes.HasValue ? $"{Math.Round(modelStatus.SizeBytes.Value / 1024d / 1024d, 2)} MB" : "-")</td>
-                                <td><code>@modelStatus.Repository</code></td>
-                                <td><code>@modelStatus.FileName</code></td>
-                                <td>
-                                    @if (modelStatus.IsDownloaded)
-                                    {
-                                        <button type="button" class="btn btn-outline-success btn-sm" disabled>Using local model</button>
-                                    }
-                                    else
-                                    {
-                                        <form method="post" asp-page-handler="DownloadModel" class="m-0">
-                                            <input type="hidden" name="modelName" value="@modelStatus.Name" />
-                                            <button type="submit" class="btn btn-outline-secondary btn-sm">Download model</button>
-                                        </form>
-                                    }
-                                </td>
+                                <th>Model</th>
+                                <th>Status</th>
+                                <th>Size</th>
+                                <th>Repository</th>
+                                <th>File</th>
+                                <th>Action</th>
                             </tr>
-                        }
-                    </tbody>
-                </table>
+                        </thead>
+                        <tbody>
+                            @foreach (var modelStatus in Model.ModelStatuses)
+                            {
+                                <tr>
+                                    <td>
+                                        @modelStatus.Name
+                                        @if (modelStatus.FitsThisPc == true)
+                                        {
+                                            <span class="badge text-bg-primary ms-1" title="Fits comfortably in this PC's memory">Runs well on this PC</span>
+                                        }
+                                        else if (modelStatus.FitsThisPc == false)
+                                        {
+                                            <span class="badge text-bg-warning ms-1" title="Larger than this PC can run comfortably; expect slower summaries">@Model.TooLargeLabel</span>
+                                        }
+                                    </td>
+                                    <td>
+                                        @if (modelStatus.IsDownloaded)
+                                        {
+                                            <span class="badge text-bg-success">Downloaded</span>
+                                        }
+                                        else
+                                        {
+                                            <span class="badge text-bg-warning">Not downloaded</span>
+                                        }
+                                    </td>
+                                    <td>@(modelStatus.SizeBytes.HasValue ? $"{Math.Round(modelStatus.SizeBytes.Value / 1024d / 1024d, 2)} MB" : "-")</td>
+                                    <td><code>@modelStatus.Repository</code></td>
+                                    <td><code>@modelStatus.FileName</code></td>
+                                    <td>
+                                        @if (modelStatus.IsDownloaded)
+                                        {
+                                            <button type="button" class="btn btn-outline-success btn-sm" disabled>Using local model</button>
+                                        }
+                                        else
+                                        {
+                                            <form method="post" asp-page-handler="DownloadModel" class="m-0" data-busy-text="Downloading...">
+                                                <input type="hidden" name="modelName" value="@modelStatus.Name" />
+                                                <button type="submit" class="btn btn-outline-secondary btn-sm">Download model</button>
+                                            </form>
+                                        }
+                                    </td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
             </div>
         </div>
     </div>
@@ -151,7 +240,7 @@
     <div class="card">
         <div class="card-header d-flex justify-content-between align-items-center">
             <span>Queue status</span>
-            <small class="text-muted">Auto-refresh every 5s</small>
+            <small class="text-success" title="This table refreshes automatically every 5 seconds">&#9679; Live &middot; refreshes every 5s</small>
         </div>
         <div class="card-body p-0">
             <div class="table-responsive">
@@ -170,15 +259,19 @@
                             <th>Error</th>
                         </tr>
                     </thead>
-                    <tbody id="task-status-body">
+                    <tbody id="task-status-body" aria-live="polite">
+                        @if (Model.TaskSummaries.Count == 0)
+                        {
+                            <tr><td colspan="10" class="text-center text-muted">No tasks queued yet.</td></tr>
+                        }
                         @foreach (var task in Model.TaskSummaries)
                         {
                             <tr>
-                                <td><code>@task.Id</code></td>
+                                <td><code title="@task.Id">@task.Id.ToString()[..8]&hellip;</code></td>
                                 <td>@task.SourceFileName</td>
                                 <td>@task.ModelName</td>
                                 <td>@task.PromptProfileName</td>
-                                <td>@task.Status</td>
+                                <td><span class="badge @StatusBadgeClass(task.Status)">@task.Status</span></td>
                                 <td>@task.CreatedAtUtc.ToString("u")</td>
                                 <td class="elapsed-cell"
                                     data-started="@task.StartedAtUtc?.ToString("O")"
@@ -225,9 +318,183 @@
     </div>
 </div>
 
+@functions {
+    private static string StatusBadgeClass(string status) => status switch
+    {
+        "Completed" => "text-bg-success",
+        "Failed" => "text-bg-danger",
+        "Queued" => "text-bg-secondary",
+        "DownloadingModel" or "ExtractingText" or "Summarizing" or "WritingOutput" or "GeneratingAudio" => "text-bg-info",
+        _ => "text-bg-secondary"
+    };
+}
+
 @section Scripts {
     <partial name="_ValidationScriptsPartial" />
     <script>
+        const documentFilterInput = document.getElementById('documentFilter');
+        const documentSelect = document.getElementById('documentSelect');
+        const documentEmptyMessage = document.getElementById('documentEmptyMessage');
+        const regenerateSubmitButton = document.getElementById('regenerateSubmitButton');
+        const documentsUrl = '?handler=Documents';
+        const documentToastContainer = document.getElementById('documentToastContainer');
+
+        // Shows a short-lived toast so the user notices a new document was saved, since it can
+        // otherwise appear silently in the dropdown with no other feedback.
+        function showDocumentToast(doc) {
+            if (!documentToastContainer || !doc) {
+                return;
+            }
+
+            const toast = document.createElement('div');
+            toast.className = 'toast align-items-center text-bg-success border-0';
+            toast.setAttribute('role', 'status');
+            toast.setAttribute('aria-live', 'polite');
+            toast.setAttribute('aria-atomic', 'true');
+            toast.innerHTML = `
+                <div class="d-flex">
+                    <div class="toast-body">New saved document: ${doc.text ?? 'document'}</div>
+                    <button type="button" class="btn-close btn-close-white me-2 m-auto" data-bs-dismiss="toast" aria-label="Close"></button>
+                </div>`;
+            documentToastContainer.appendChild(toast);
+
+            if (window.bootstrap && window.bootstrap.Toast) {
+                const bsToast = new window.bootstrap.Toast(toast, { delay: 5000 });
+                toast.addEventListener('hidden.bs.toast', () => toast.remove());
+                bsToast.show();
+            } else {
+                // Fallback for environments without the Bootstrap JS bundle loaded.
+                setTimeout(() => toast.remove(), 5000);
+            }
+        }
+
+        // Disables a form's submit button and swaps in a busy label while the request is in
+        // flight, preventing accidental double-submits on slow operations (extraction, downloads).
+        // If jQuery unobtrusive validation is present and the form is invalid, skip the busy state
+        // entirely so the button doesn't stay stuck disabled when the submit is actually blocked.
+        document.querySelectorAll('form[data-busy-text]').forEach((form) => {
+            form.addEventListener('submit', () => {
+                const isValid = window.jQuery && typeof window.jQuery(form).valid === 'function'
+                    ? window.jQuery(form).valid()
+                    : true;
+                if (!isValid) {
+                    return;
+                }
+
+                const submitButton = form.querySelector('button[type="submit"]');
+                if (!submitButton || submitButton.disabled) {
+                    return;
+                }
+
+                submitButton.dataset.originalText = submitButton.textContent;
+                submitButton.disabled = true;
+                submitButton.innerHTML = `<span class="spinner-border spinner-border-sm me-1" role="status" aria-hidden="true"></span>${form.dataset.busyText}`;
+            });
+        });
+
+        // Known documents (excluding the placeholder option). Kept in sync in real time via the
+        // Server-Sent Events subscription below rather than a timed poll.
+        let knownDocuments = documentSelect
+            ? Array.from(documentSelect.options)
+                .filter(option => option.value !== '')
+                .map(option => ({ id: option.value, text: option.text }))
+            : [];
+
+        function applyDocumentFilter() {
+            if (!documentSelect) {
+                return;
+            }
+
+            const query = documentFilterInput ? documentFilterInput.value.trim().toLowerCase() : '';
+            const selectedValue = documentSelect.value;
+
+            documentSelect.innerHTML = '';
+
+            const placeholder = document.createElement('option');
+            placeholder.value = '';
+            placeholder.text = 'Select a saved document';
+            documentSelect.appendChild(placeholder);
+
+            knownDocuments
+                .filter(doc => doc.text.toLowerCase().includes(query))
+                .forEach(doc => {
+                    const option = document.createElement('option');
+                    option.value = doc.id;
+                    option.text = doc.text;
+                    documentSelect.appendChild(option);
+                });
+
+            if (Array.from(documentSelect.options).some(option => option.value === selectedValue)) {
+                documentSelect.value = selectedValue;
+            }
+        }
+
+        // Merges a single newly saved document into the dropdown without disturbing the current
+        // selection. Called the instant a push notification arrives (see EventSource below).
+        // Pass notify=true only for genuine live pushes, not for the initial/fallback refresh,
+        // so the toast doesn't fire for documents the user already knows about.
+        function addDocument(doc, notify) {
+            if (!doc || !doc.id || knownDocuments.some(existing => existing.id === doc.id)) {
+                return;
+            }
+
+            knownDocuments = [doc, ...knownDocuments];
+            applyDocumentFilter();
+
+            if (documentEmptyMessage) {
+                documentEmptyMessage.style.display = 'none';
+            }
+            if (regenerateSubmitButton) {
+                regenerateSubmitButton.disabled = false;
+            }
+
+            if (notify) {
+                showDocumentToast(doc);
+            }
+        }
+
+        // On-demand full refresh, used only as a fallback if Server-Sent Events are unavailable
+        // or the live connection drops and misses an update.
+        async function refreshDocuments() {
+            try {
+                const response = await fetch(documentsUrl, { cache: 'no-store' });
+                if (!response.ok) {
+                    return;
+                }
+
+                const documents = await response.json();
+                documents.forEach(addDocument);
+            } catch (e) {
+                console.debug('Document list refresh failed', e);
+            }
+        }
+
+        if (documentFilterInput && documentSelect) {
+            documentFilterInput.addEventListener('input', applyDocumentFilter);
+        }
+
+        // Server-Sent Events push a newly saved document to this page the instant it is persisted
+        // (immediately after PDF extraction/database storage, before summarization even starts),
+        // so the dropdown updates in real time with no polling delay.
+        if (typeof EventSource !== 'undefined') {
+            const documentEvents = new EventSource('?handler=DocumentEvents');
+            documentEvents.onmessage = (event) => {
+                try {
+                    addDocument(JSON.parse(event.data), true);
+                } catch (e) {
+                    console.debug('Failed to parse document event', e);
+                }
+            };
+            documentEvents.onerror = () => {
+                // EventSource reconnects automatically; also do a one-off refresh as a safety net
+                // in case an update was missed while the connection was down.
+                refreshDocuments();
+            };
+        } else {
+            // Very old browsers without EventSource support: fall back to periodic polling.
+            setInterval(refreshDocuments, 5000);
+        }
+
         const statusBody = document.getElementById('task-status-body');
         const statusUrl = '?handler=Status';
 
@@ -250,6 +517,21 @@
 
             const parsed = new Date(value);
             return Number.isNaN(parsed.getTime()) ? null : parsed;
+        }
+
+        // Mirrors the server-side StatusBadgeClass mapping used for the initial page render.
+        function statusBadgeClass(status) {
+            switch (status) {
+                case 'Completed': return 'text-bg-success';
+                case 'Failed': return 'text-bg-danger';
+                case 'Queued': return 'text-bg-secondary';
+                case 'DownloadingModel':
+                case 'ExtractingText':
+                case 'Summarizing':
+                case 'WritingOutput':
+                case 'GeneratingAudio': return 'text-bg-info';
+                default: return 'text-bg-secondary';
+            }
         }
 
         function computeElapsedSeconds(task) {
@@ -288,11 +570,11 @@
 
             return `
                 <tr>
-                    <td><code>${task.id}</code></td>
-                    <td>${task.sourcePdfPath.split(/[\\\\/]/).pop()}</td>
+                    <td><code title="${task.id}">${task.id.substring(0, 8)}</code></td>
+                    <td>${task.sourceFileName}</td>
                     <td>${task.modelName}</td>
                     <td>${task.promptProfileName ?? '-'}</td>
-                    <td>${task.status}</td>
+                    <td><span class="badge ${statusBadgeClass(task.status)}">${task.status}</span></td>
                     <td>${createdAt}</td>
                     <td class="elapsed-cell" data-started="${task.startedAtUtc ?? ''}" data-completed="${task.completedAtUtc ?? ''}">${formatElapsed(elapsed)}</td>
                     <td>${completedAt}</td>
@@ -309,7 +591,9 @@
                 }
 
                 const tasks = await response.json();
-                statusBody.innerHTML = tasks.map(renderRow).join('');
+                statusBody.innerHTML = tasks.length > 0
+                    ? tasks.map(renderRow).join('')
+                    : '<tr><td colspan="10" class="text-center text-muted">No tasks queued yet.</td></tr>';
             } catch (e) {
                 console.debug('Status refresh failed', e);
             }
