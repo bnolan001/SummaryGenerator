@@ -12,6 +12,13 @@ namespace SummaryGenerator.Models
 
         public string? SelectedVoice { get; init; }
 
+        /// <summary>
+        /// When summarizing from a saved document, the id of the stored <see cref="Document"/>. For a
+        /// fresh PDF upload this starts null and is set once the extracted text is persisted, so the
+        /// completed summary can always be linked back to a document.
+        /// </summary>
+        public Guid? SourceDocumentId { get; set; }
+
         public ModelDetails? Model { get; init; }
 
         public string? PromptProfileId { get; init; }
