@@ -468,8 +468,7 @@ namespace SummaryGenerator.Pages
                 return NotFound();
             }
 
-            var markdown = System.IO.File.ReadAllText(task.Result.OutputMarkdownPath);
-            return Content(markdown, "text/markdown");
+            return RedirectToPage("/ViewMarkdown", new { taskId });
         }
 
         private List<ModelDetails> GetModels()
