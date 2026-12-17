@@ -272,6 +272,102 @@ namespace SummaryGenerator.Tests.Integration
         }
 
         [Fact]
+        public async Task ViewMarkdown_ExistingOutput_RendersSafeFormattedHtml()
+        {
+            var tempRoot = CreateTempDirectory();
+            try
+            {
+                var queue = new InMemoryQueue();
+                var index = CreatePageModel(tempRoot, queue, new InMemoryPromptStore());
+                var outputPath = Path.Combine(tempRoot, "summary.md");
+                await File.WriteAllTextAsync(outputPath, "# Summary\n\n**Important** text\n\n- First\n- Second\n\n| Term | Meaning |\n| --- | --- |\n| A | B |\n\n<script>alert(1)</script>\n\n[unsafe](javascript:alert(1))\n\n![image](https://example.com/image.png)");
+                var task = new ProcessingTask
+                {
+                    Result = new SummaryResult { TaskId = Guid.NewGuid(), CompletedAtUtc = DateTimeOffset.UtcNow, OutputMarkdownPath = outputPath }
+                };
+                queue.AddTask(task);
+
+                var redirect = Assert.IsType<RedirectToPageResult>(index.OnGetViewMarkdown(task.Id));
+                Assert.Equal("/ViewMarkdown", redirect.PageName);
+                Assert.Equal(task.Id, redirect.RouteValues!["taskId"]);
+
+                var preview = new ViewMarkdownModel(queue);
+                Assert.IsType<PageResult>(await preview.OnGetAsync(task.Id, CancellationToken.None));
+                Assert.Equal("summary.md", preview.FileName);
+                Assert.Contains("<h1", preview.RenderedHtml);
+                Assert.Contains(">Summary</h1>", preview.RenderedHtml);
+                Assert.Contains("<strong>Important</strong>", preview.RenderedHtml);
+                Assert.Contains("<li>First</li>", preview.RenderedHtml);
+                Assert.Contains("<table>", preview.RenderedHtml);
+                Assert.Contains("<td>A</td>", preview.RenderedHtml);
+                Assert.DoesNotContain("<script", preview.RenderedHtml, StringComparison.OrdinalIgnoreCase);
+                Assert.DoesNotContain("javascript:", preview.RenderedHtml, StringComparison.OrdinalIgnoreCase);
+                Assert.DoesNotContain("<img", preview.RenderedHtml, StringComparison.OrdinalIgnoreCase);
+            }
+            finally
+            {
+                Directory.Delete(tempRoot, true);
+            }
+        }
+
+        [Theory]
+        [InlineData("3f2b9c7a1d4e4f6a8b9c0d1e2f3a4b5c-summary-model-20261216-120000.md", "summary-model-20261216-120000.md")]
+        [InlineData("summary-model-20261216-120000.md", "summary-model-20261216-120000.md")]
+        [InlineData("not-a-guid-summary.md", "not-a-guid-summary.md")]
+        public async Task ViewMarkdown_DisplaysFileNameWithoutUploadPrefix(string fileName, string expectedName)
+        {
+            var tempRoot = CreateTempDirectory();
+            try
+            {
+                var outputPath = Path.Combine(tempRoot, fileName);
+                await File.WriteAllTextAsync(outputPath, "# Summary");
+                var queue = new InMemoryQueue();
+                var task = new ProcessingTask
+                {
+                    Result = new SummaryResult { TaskId = Guid.NewGuid(), CompletedAtUtc = DateTimeOffset.UtcNow, OutputMarkdownPath = outputPath }
+                };
+                queue.AddTask(task);
+
+                var preview = new ViewMarkdownModel(queue);
+                Assert.IsType<PageResult>(await preview.OnGetAsync(task.Id, CancellationToken.None));
+                Assert.Equal(expectedName, preview.FileName);
+                Assert.Contains(">Summary</h1>", preview.RenderedHtml);
+                Assert.True(File.Exists(outputPath));
+            }
+            finally
+            {
+                Directory.Delete(tempRoot, true);
+            }
+        }
+
+        [Fact]
+        public async Task ViewMarkdown_MissingTaskOrOutput_ReturnsNotFound()
+        {
+            var tempRoot = CreateTempDirectory();
+            try
+            {
+                var queue = new InMemoryQueue();
+                var index = CreatePageModel(tempRoot, queue, new InMemoryPromptStore());
+                var preview = new ViewMarkdownModel(queue);
+                var missingTaskId = Guid.NewGuid();
+                Assert.IsType<NotFoundResult>(index.OnGetViewMarkdown(missingTaskId));
+                Assert.IsType<NotFoundResult>(await preview.OnGetAsync(missingTaskId, CancellationToken.None));
+
+                var task = new ProcessingTask
+                {
+                    Result = new SummaryResult { TaskId = Guid.NewGuid(), CompletedAtUtc = DateTimeOffset.UtcNow, OutputMarkdownPath = Path.Combine(tempRoot, "missing.md") }
+                };
+                queue.AddTask(task);
+                Assert.IsType<NotFoundResult>(index.OnGetViewMarkdown(task.Id));
+                Assert.IsType<NotFoundResult>(await preview.OnGetAsync(task.Id, CancellationToken.None));
+            }
+            finally
+            {
+                Directory.Delete(tempRoot, true);
+            }
+        }
+
+        [Fact]
         public async Task OnGet_MarksModelFitWithoutChangingSelection()
         {
             var tempRoot = CreateTempDirectory();

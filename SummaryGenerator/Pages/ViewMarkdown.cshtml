@@ -1,0 +1,10 @@
+@page
+@model SummaryGenerator.Pages.ViewMarkdownModel
+@{
+    ViewData["Title"] = Model.FileName;
+}
+
+<h1 class="h3 mb-4">@Model.FileName</h1>
+<article class="markdown-preview">
+    @Html.Raw(Model.RenderedHtml)
+</article>

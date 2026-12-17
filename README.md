@@ -29,7 +29,7 @@ Open [http://localhost:5204](http://localhost:5204). The `http` launch profile a
 2. In **Queue a document**, choose a model and summary prompt profile.
 3. Optionally enter both a custom prompt name and prompt text. Saved custom prompts appear in the prompt list for later uploads; using an existing name updates that prompt.
 4. Select one PDF and choose **Queue PDF**. Repeat to queue more documents. The default queue accepts up to 25 active or queued tasks and processes them sequentially.
-5. Follow progress in **Queue status**. When complete, use **Download .md** or **View rendered .md** to retrieve the summary.
+5. Follow progress in **Queue status**. When complete, use **Download .md** to save the original Markdown or **View rendered .md** to read a formatted preview in a new tab. The preview renders locally and does not load embedded images or raw HTML.
 
 If a selected model has not been downloaded yet, the app downloads it when processing begins. Models are stored in `SummaryGenerator\Downloads`; summaries are written to `SummaryGenerator\Output`. These directories are created automatically.
 
